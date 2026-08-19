@@ -16,8 +16,37 @@ import * as utils from '../lib/utils'
 export function b2bOrder () {
   return ({ body }: Request, res: Response, next: NextFunction) => {
     if (utils.isChallengeEnabled(challenges.rceChallenge) || utils.isChallengeEnabled(challenges.rceOccupyChallenge)) {
-      const orderLinesData = body.orderLinesData || ''
+      let orderLinesData = body.orderLinesData || ''
+      if (typeof orderLinesData !== 'string') {
+        orderLinesData = JSON.stringify(orderLinesData)
+      }
       try {
+        // Pre-validation to prevent sandbox escape / RCE
+        const dangerousKeywords = /constructor|prototype|__proto__|process|require|exec|spawn|global|mainModule|Function|eval|Object|Reflect|Proxy|Promise|Symbol/i
+        if (dangerousKeywords.test(orderLinesData)) {
+          throw new Error('Blocked dangerous input: illegal keyword')
+        }
+
+        const stripped = orderLinesData
+          .replace(/\/\/[^\n]*\n/g, ' ')
+          .replace(/\/\*[\s\S]*?\*\//g, ' ')
+          .replace(/"(\\.|[^"\\])*"/g, '""')
+          .replace(/'(\\.|[^'\\])*'/g, "''")
+          .replace(/`(\\.|[^`\\])*`/g, "``")
+          .replace(/\/(\\.|[^\/\\])+\/[gimy]*\b/g, '/regexp/')
+
+        const strippedNoWhitespace = stripped.replace(/\s+/g, '')
+        for (let i = 0; i < strippedNoWhitespace.length; i++) {
+          if (strippedNoWhitespace[i] === '[') {
+            if (i > 0) {
+              const prevChar = strippedNoWhitespace[i - 1]
+              if (prevChar !== ':' && prevChar !== ',' && prevChar !== '=' && prevChar !== '(' && prevChar !== '[') {
+                throw new Error('Blocked dangerous input: property indexing not allowed')
+              }
+            }
+          }
+        }
+
         const sandbox = { safeEval, orderLinesData }
         vm.createContext(sandbox)
         vm.runInContext('safeEval(orderLinesData)', sandbox, { timeout: 2000 })
